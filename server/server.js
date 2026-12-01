@@ -326,7 +326,7 @@ with the character reference.
   }
 });
 
-app.listen(PORT, '127.0.0.1', () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`StoryVerse backend running at http://127.0.0.1:${PORT}`);
   console.log(`Story model: ${STORY_MODEL}`);
   console.log('Image provider: AI Horde');
