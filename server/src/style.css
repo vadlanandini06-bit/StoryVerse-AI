@@ -1,0 +1,3 @@
+/* Global fallback styles; component styles are defined in App.tsx. */
+html { min-width: 320px; }
+body { min-height: 100vh; }
