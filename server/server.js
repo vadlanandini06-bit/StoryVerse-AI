@@ -1,343 +1,132 @@
-import path from 'path';
-import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
-import voiceRoutes from './voice.js';
-dotenv.config();
+const express = require("express");
+const cors = require("cors");
+const path = require("path");
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
+const { GoogleGenAI } = require("@google/genai");
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '15mb' }));
-app.use('/api', voiceRoutes);
-
-const PORT = process.env.PORT || 5000;
-const STORY_MODEL = process.env.STORY_MODEL || 'gemini-3.5-flash-lite';
+app.use(express.json({ limit: "15mb" }));
 
 const apiKey = process.env.GEMINI_API_KEY;
-const hordeKey = process.env.HORDE_API_KEY;
-const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+if (!apiKey || apiKey === "YOUR_NEW_API_KEY") {
+  console.error("Missing GEMINI_API_KEY. Add it to the .env file in the project root.");
+}
+const ai = new GoogleGenAI({ apiKey });
 
-const HORDE_URL = 'https://aihorde.net/api';
-const CLIENT_AGENT = 'StoryVerseAI:1.0:local-development';
-
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
-    apiKeyConfigured: Boolean(apiKey),
-    hordeConfigured: Boolean(hordeKey),
-    storyModel: STORY_MODEL,
-    imageProvider: 'AI Horde'
-  });
+app.get("/api/health", (_req, res) => {
+  res.json({ status: "StoryVerse backend is running" });
 });
 
-function extractJson(text) {
-  const cleaned = text
-    .replace(/```json/gi, '')
-    .replace(/```/g, '')
-    .trim();
-
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-
-  if (start === -1 || end === -1) {
-    throw new Error('Gemini did not return valid JSON.');
+function parseJson(text) {
+  const cleaned = String(text || "").replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+  try { return JSON.parse(cleaned); }
+  catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error("Gemini returned an unreadable story format. Please try again.");
   }
-
-  return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-app.post('/api/generate-story', async (req, res) => {
+app.post("/api/generate-story", async (req, res) => {
   try {
-    if (!ai) {
-      return res.status(500).json({
-        error: 'Gemini API key is missing. Add it to the root .env file.'
-      });
-    }
+    if (!apiKey) return res.status(500).json({ error: "GEMINI_API_KEY is missing in the root .env file." });
+    const { idea, genre = "Fantasy", length = "Medium", languageMode = "single", singleLanguage = "English", selectedLanguages = [], titleIdea = "" } = req.body || {};
+    if (!idea || !String(idea).trim()) return res.status(400).json({ error: "Please provide a story idea." });
 
-    const {
-      idea,
-      genre,
-      languages = ['English'],
-      length = 'Medium',
-      title = ''
-    } = req.body;
-
-    if (!idea || !idea.trim()) {
-      return res.status(400).json({
-        error: 'Please enter a story idea.'
-      });
-    }
-
-    if (!Array.isArray(languages) || languages.length === 0) {
-      return res.status(400).json({
-        error: 'Select at least one language.'
-      });
-    }
-
-    const safeLanguages = languages.slice(0, 5);
+    const languages = languageMode === "multiple" ? selectedLanguages : [singleLanguage];
+    if (!Array.isArray(languages) || languages.length === 0) return res.status(400).json({ error: "Select at least one language." });
+    if (languages.length > 5) return res.status(400).json({ error: "Please select no more than 5 languages per generation to avoid long waits and high API usage." });
 
     const prompt = `
-You are an expert children's and family story author.
+You are StoryVerse AI, a professional multilingual storyteller and storyboard writer.
+Create a ${length} ${genre} story based on this idea:
+${idea}
 
-Create a beautiful, original, emotionally engaging illustrated story.
+Optional title preference: ${titleIdea || "Create a suitable title"}.
 
-STORY IDEA: ${idea}
-GENRE: ${genre || 'Fantasy'}
-REQUESTED TITLE: ${title || 'Choose a beautiful title'}
-LENGTH: ${length}
-LANGUAGES: ${safeLanguages.join(', ')}
-
-Return ONLY valid JSON. No Markdown fences and no extra explanation.
-
-Create a separate complete story for EVERY requested language.
-Keep the same plot, characters, events and ending across all language versions.
-Translate naturally. Do not leave narration or dialogue in English when another
-language is requested. Keep the title, scene titles, narration and dialogue
-in the requested language. Image prompts must be in English.
-
-Each version must contain:
-- language
-- title
-- summary
-- characterGuide
-- scenes: exactly 5 scenes
-
-Each scene must contain:
-- sceneNumber
-- sceneTitle
-- narration
-- dialogue
-- imagePrompt
-
-The characterGuide must describe each character's age range, face, hair,
-clothing, colors and distinctive features. Repeat the relevant character
-appearance details in every imagePrompt so the illustrations are as consistent
-as possible.
-
-Make the story coherent, family-friendly, vivid and meaningful.
-
-JSON structure:
+Create a separate complete story version for EACH of these languages: ${languages.join(", ")}.
+IMPORTANT LANGUAGE RULE: For each version, write its title, story narration, scene titles, scene descriptions and dialogue entirely in that version's language. Do not mix languages. The imagePrompt must be in English for the image model.
+Keep the SAME plot, characters, events and ending in every language version.
+Create 4 to 6 scenes. Include enough detail for visual storytelling.
+Create a character guide in English describing each main character's age range, face, hair, clothing, colors and distinctive features. Keep the character guide stable across scenes.
+Return ONLY valid JSON in this exact shape:
 {
-  "storyVersions": [
+ "characters": "English visual character guide",
+ "storyVersions": [
+  {
+   "language": "language name",
+   "title": "story title in that language",
+   "story": "complete story in that language",
+   "scenes": [
     {
-      "language": "English",
-      "title": "Story title",
-      "summary": "Short summary",
-      "characterGuide": "Character appearance details",
-      "scenes": [
-        {
-          "sceneNumber": 1,
-          "sceneTitle": "Scene title",
-          "narration": "Narration",
-          "dialogue": "Dialogue",
-          "imagePrompt": "Detailed visual prompt in English"
-        }
-      ]
+     "sceneNumber": 1,
+     "title": "scene title in that language",
+     "description": "visual scene description in that language",
+     "dialogue": "short dialogue in that language",
+     "imagePrompt": "Detailed English image prompt. Describe the same character designs from the character guide, the specific action, setting, lighting, composition, and a polished cinematic storybook illustration style. 16:9 landscape. No text, no captions, no watermark."
     }
-  ]
+   ]
+  }
+ ]
 }
 `;
-
-    const response = await ai.models.generateContent({
-      model: STORY_MODEL,
+    const result = await ai.models.generateContent({
+      model: process.env.STORY_MODEL || "gemini-3-flash-preview",
       contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.85
-      }
+      config: { responseMimeType: "application/json" }
     });
-
-    const result = extractJson(response.text || '');
-
-    if (!Array.isArray(result.storyVersions)) {
-      throw new Error('The story response did not contain story versions.');
-    }
-
-    res.json(result);
+    const data = parseJson(result.text);
+    if (!Array.isArray(data.storyVersions)) throw new Error("The generated response did not contain storyVersions.");
+    res.json(data);
   } catch (error) {
-    console.error('Story generation error:', error);
-    res.status(500).json({
-      error: error.message || 'Story generation failed.'
-    });
+    console.error("Story generation error:", error);
+    res.status(500).json({ error: error.message || "Story generation failed. Check your Gemini API access and quota." });
   }
 });
 
-async function hordeRequest(path, options = {}) {
-  const response = await fetch(`${HORDE_URL}${path}`, {
-    ...options,
-    headers: {
-      apikey: hordeKey,
-      'Client-Agent': CLIENT_AGENT,
-      'Content-Type': 'application/json',
-      ...(options.headers || {})
+app.post("/api/generate-image", async (req, res) => {
+  try {
+    if (!apiKey) return res.status(500).json({ error: "GEMINI_API_KEY is missing in the root .env file." });
+    const { imagePrompt, characterGuide = "", genre = "Story", sceneTitle = "", sceneDescription = "" } = req.body || {};
+    if (!imagePrompt) return res.status(400).json({ error: "Missing image prompt." });
+
+    const prompt = `
+Create ONE high-quality illustration for a ${genre} story.
+Character consistency guide (follow carefully): ${characterGuide}
+Scene title: ${sceneTitle}
+Scene details: ${sceneDescription}
+Visual direction: ${imagePrompt}
+Keep all recurring characters visually consistent with the character guide: same face, hairstyle, hair color, age appearance, clothing, and accessories. Beautiful cinematic storybook illustration, expressive faces, polished composition, detailed environment, attractive lighting, landscape 16:9 framing. Do not include any written words, letters, subtitles, logos, borders or watermarks.
+`;
+    const result = await ai.models.generateContent({
+      model: process.env.IMAGE_MODEL || "gemini-2.5-flash-image",
+      contents: prompt
+    });
+
+    const parts = result.candidates?.[0]?.content?.parts || [];
+    const imagePart = parts.find(part => part.inlineData?.data);
+    if (!imagePart) {
+      const explanation = parts.map(part => part.text).filter(Boolean).join(" ");
+      throw new Error(explanation || "The image model did not return an image. Check model availability and API quota.");
     }
-  });
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    throw new Error(
-      data.message || data.error || `AI Horde request failed (${response.status}).`
-    );
+    res.json({
+      imageBase64: imagePart.inlineData.data,
+      mimeType: imagePart.inlineData.mimeType || "image/png"
+    });
+  } catch (error) {
+    console.error("Image generation error:", error);
+    res.status(500).json({ error: error.message || "Image generation failed. Check your image model access and quota." });
   }
+});
 
-  return data;
+// In production, serve the built React app from the same Render web service.
+const distPath = path.resolve(__dirname, "../dist");
+if (process.env.NODE_ENV === "production") {
+  app.use(express.static(distPath));
+  app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
 }
 
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-app.post('/api/generate-image', async (req, res) => {
-  try {
-    if (!hordeKey) {
-      return res.status(500).json({
-        error: 'AI Horde key is missing. Add HORDE_API_KEY to your root .env file.'
-      });
-    }
-
-    const { prompt, characterGuide = '' } = req.body;
-
-    if (!prompt) {
-      return res.status(400).json({
-        error: 'Image prompt is missing.'
-      });
-    }
-
-    const imagePrompt = `
-Beautiful traditional hand-painted fairy-tale storybook illustration.
-Soft watercolor and gouache texture, warm antique parchment atmosphere,
-rich but gentle colors, detailed background, cinematic composition.
-No text, no captions, no letters, no watermarks.
-
-CHARACTER REFERENCE:
-${characterGuide}
-
-SCENE:
-${prompt}
-
-Keep the characters' faces, hairstyles, clothing and colors consistent
-with the character reference.
-`;
-
-    console.log('Submitting image request to AI Horde...');
-
-    const submitted = await hordeRequest('/v2/generate/async', {
-      method: 'POST',
-      body: JSON.stringify({
-        prompt: imagePrompt,
-        params: {
-          width: 512,
-          height: 512,
-          steps: 20,
-          n: 1,
-          cfg_scale: 7
-        },
-        nsfw: false,
-        censor_nsfw: true,
-        r2: true,
-        shared: false
-      })
-    });
-
-    if (!submitted.id) {
-      throw new Error('AI Horde did not return an image request ID.');
-    }
-
-    const requestId = submitted.id;
-    console.log(`AI Horde request submitted: ${requestId}`);
-
-    let completed = false;
-
-    // Check the queue every 5 seconds, for up to 10 minutes.
-    for (let attempt = 0; attempt < 120; attempt++) {
-      await wait(5000);
-
-      const progress = await hordeRequest(
-        `/v2/generate/check/${requestId}`
-      );
-
-      console.log(
-        `Image progress: ${progress.finished || 0} finished, ` +
-        `${progress.waiting || 0} waiting, ` +
-        `${progress.processing || 0} processing`
-      );
-
-      if (progress.faulted) {
-        throw new Error('AI Horde could not complete this image request.');
-      }
-
-      if (progress.done || (progress.finished || 0) >= 1) {
-        completed = true;
-        break;
-      }
-    }
-
-    if (!completed) {
-      throw new Error(
-        'The image is taking too long. Please try generating this scene again later.'
-      );
-    }
-
-    const result = await hordeRequest(
-      `/v2/generate/status/${requestId}`
-    );
-
-    const generatedImage = result.generations?.[0]?.img;
-
-    if (!generatedImage) {
-      throw new Error('AI Horde finished but returned no image.');
-    }
-
-    let imageData;
-
-    if (generatedImage.startsWith('data:image/')) {
-      imageData = generatedImage;
-    } else if (/^https?:\/\//i.test(generatedImage)) {
-      const imageResponse = await fetch(generatedImage);
-
-      if (!imageResponse.ok) {
-        throw new Error('Could not download the generated image.');
-      }
-
-      const contentType =
-        imageResponse.headers.get('content-type') || 'image/png';
-
-      if (!contentType.startsWith('image/')) {
-        throw new Error('AI Horde returned an invalid image file.');
-      }
-
-      const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
-      imageData =
-        `data:${contentType};base64,${imageBuffer.toString('base64')}`;
-    } else {
-      throw new Error('AI Horde returned an unsupported image format.');
-    }
-
-    console.log('Story scene image generated successfully.');
-
-    res.json({ image: imageData });
-
-  } catch (error) {
-    console.error('AI Horde image generation error:', error);
-
-    res.status(500).json({
-      error: error.message || 'Image generation failed. Please try again.'
-    });
-  }
-});
-app.use(express.static(path.resolve('dist')));
-
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api')) {
-    return next();
-  }
-
-  res.sendFile(path.resolve('dist', 'index.html'));
-});
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`StoryVerse backend running at http://127.0.0.1:${PORT}`);
-  console.log(`Story model: ${STORY_MODEL}`);
-  console.log('Image provider: AI Horde');
-  console.log(`Gemini key configured: ${Boolean(apiKey)}`);
-  console.log(`AI Horde key configured: ${Boolean(hordeKey)}`);
-});
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, "0.0.0.0", () => console.log(`StoryVerse backend listening on port ${PORT}`));
